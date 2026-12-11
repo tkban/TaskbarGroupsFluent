@@ -18,6 +18,8 @@ An additional debugger run captured the target entering `VirtualAllocEx` and the
 
 An independent .NET apphost using the native `IUIAutomation` COM interface completed the same full-tree button query with a cache 20 consecutive times on this machine. A later probe put both API choices in the same executable: five native queries completed, while five managed root and five managed ReBar queries exited before returning. In one comparison per taskbar, the native and managed clients returned identical automation IDs and bounding rectangles for all 37 primary and 31 secondary buttons. The managed comparison was hosted by `dotnet.exe`, because the unmodified managed apphost exits on the primary taskbar. This is evidence for investigating differences between the client paths, not proof of which component is responsible or of compatibility on other machines.
 
+With the same two user-mode API breakpoints and the same executable under the debugger, one managed ReBar query hit both breakpoints and exited without returning; one native full-tree query hit neither breakpoint in the client process and completed normally. This comparison does not rule out other APIs, activity in other processes, or a timing effect from debugging.
+
 ## Reproduction
 
 The standalone probe prints no button names or automation IDs. It requires a Windows desktop session with a primary taskbar and the .NET 10 Desktop SDK. Build once, then run each query in a separate process:
