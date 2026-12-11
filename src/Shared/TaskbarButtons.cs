@@ -1,11 +1,13 @@
 using System.Runtime.InteropServices;
-using System.Windows.Automation;
 using TaskbarGroups.Core;
+using Uia = Interop.UIAutomationClient;
 
 namespace TaskbarGroups.Shell;
 
 // Shared by the hover watcher and the click-opened flyout. UI Automation bounds
 // are physical pixels. Call with per-monitor awareness when reading the task list.
+// Use the native UIA client: in one environment an apphost exited during managed
+// UIA traversal of a legacy taskbar control, while native UIA completed the query.
 internal static class TaskbarButtons
 {
     /// <summary>
@@ -22,8 +24,9 @@ internal static class TaskbarButtons
     {
         var found = new List<(string Group, System.Windows.Rect Bounds)>();
 
-        AutomationElement? root;
-        try { root = AutomationElement.FromHandle(bar); }
+        Uia.IUIAutomation automation;
+        Uia.IUIAutomationElement? root;
+        try { automation = new Uia.CUIAutomation8(); root = automation.ElementFromHandle(bar); }
         catch (Exception e)
         {
             trace?.Invoke($"{ClassOf(bar)}: UI Automation could not open it ({e.GetType().Name})");
@@ -38,16 +41,12 @@ internal static class TaskbarButtons
         // All the properties are fetched in the same pass. Read one at a time through
         // .Current they would be a cross-process call each, twenty buttons over,
         // which is where nearly all the time was going.
-        var cache = new CacheRequest { AutomationElementMode = AutomationElementMode.None };
-        cache.Add(AutomationElement.AutomationIdProperty);
-        cache.Add(AutomationElement.BoundingRectangleProperty);
-        cache.Add(AutomationElement.NameProperty);
-
-        AutomationElementCollection buttons;
+        Uia.IUIAutomationElementArray buttons;
         try
         {
-            using (cache.Activate())
-                buttons = root.FindAll(TreeScope.Descendants, ButtonCondition);
+            var cache = ButtonCache(automation, full: false);
+            buttons = root.FindAllBuildCache(Uia.TreeScope.TreeScope_Descendants,
+                ButtonCondition(automation), cache);
         }
         catch (Exception e)
         {
@@ -61,15 +60,16 @@ internal static class TaskbarButtons
         System.Windows.Rect? taskList = WindowsVersion.IsWindows11 ? null : TaskListOf(bar);
 
         var seenIds = trace is null ? null : new List<string>();
-        foreach (AutomationElement button in buttons)
+        for (int i = 0; i < buttons.Length; i++)
         {
             string id, name;
             System.Windows.Rect box;
             try
             {
-                id = button.Cached.AutomationId ?? string.Empty;
-                name = button.Cached.Name ?? string.Empty;
-                box = button.Cached.BoundingRectangle;
+                var button = buttons.GetElement(i);
+                id = button.CachedAutomationId ?? string.Empty;
+                name = button.CachedName ?? string.Empty;
+                box = CachedBounds(button);
             }
             catch { continue; }
             if (box.IsEmpty || box.Width <= 0 || box.Height <= 0) continue;
@@ -84,7 +84,7 @@ internal static class TaskbarButtons
 
         if (trace is not null)
         {
-            string seen = $"{ClassOf(bar)}: {buttons.Count} buttons, {found.Count} of them groups";
+            string seen = $"{ClassOf(bar)}: {buttons.Length} buttons, {found.Count} of them groups";
             if (found.Count > 0) seen += ": " + string.Join(", ", found.Select(b => b.Group).Distinct());
             else if (seenIds is { Count: > 0 })
             {
@@ -124,16 +124,14 @@ internal static class TaskbarButtons
         int barHeight = barRect.Bottom - barRect.Top;
         System.Windows.Rect? taskList = WindowsVersion.IsWindows11 ? null : TaskListOf(bar);
 
-        var cache = new CacheRequest { AutomationElementMode = AutomationElementMode.Full };
-        cache.Add(AutomationElement.AutomationIdProperty);
-        cache.Add(AutomationElement.BoundingRectangleProperty);
-        cache.Add(AutomationElement.NameProperty);
-
-        AutomationElement? element;
+        Uia.IUIAutomation automation;
+        Uia.IUIAutomationCacheRequest cache;
+        Uia.IUIAutomationElement? element;
         try
         {
-            using (cache.Activate())
-                element = AutomationElement.FromPoint(new System.Windows.Point(x, y));
+            automation = new Uia.CUIAutomation8();
+            cache = ButtonCache(automation, full: true);
+            element = automation.ElementFromPointBuildCache(new Uia.tagPOINT { x = x, y = y }, cache);
         }
         catch { return false; }
 
@@ -145,9 +143,9 @@ internal static class TaskbarButtons
             System.Windows.Rect box;
             try
             {
-                id = element.Cached.AutomationId ?? string.Empty;
-                name = element.Cached.Name ?? string.Empty;
-                box = element.Cached.BoundingRectangle;
+                id = element.CachedAutomationId ?? string.Empty;
+                name = element.CachedName ?? string.Empty;
+                box = CachedBounds(element);
             }
             catch { return false; }
 
@@ -173,7 +171,7 @@ internal static class TaskbarButtons
             if (depth == 2) break;
             try
             {
-                element = TreeWalker.ControlViewWalker.GetParent(element, cache);
+                element = automation.ControlViewWalker.GetParentElementBuildCache(element, cache);
             }
             catch { return false; }
         }
@@ -201,42 +199,29 @@ internal static class TaskbarButtons
             List<string> candidates = PinnedGroups.CandidateAppIds(group, pins);
             if (candidates.Count > 0)
             {
-                AutomationElement? root = null;
-                try { root = AutomationElement.FromHandle(bar); }
-                catch { /* fall back below */ }
-
-                if (root is not null)
+                try
                 {
-                    Condition cond = candidates.Count == 1
-                        ? new PropertyCondition(
-                            AutomationElement.AutomationIdProperty,
-                            "Appid: " + candidates[0],
-                            PropertyConditionFlags.IgnoreCase)
-                        : new OrCondition(candidates
-                            .Select(id => (Condition)new PropertyCondition(
-                                AutomationElement.AutomationIdProperty,
-                                "Appid: " + id,
-                                PropertyConditionFlags.IgnoreCase))
-                            .ToArray());
-
-                    var cache = new CacheRequest { AutomationElementMode = AutomationElementMode.None };
-                    cache.Add(AutomationElement.AutomationIdProperty);
-                    cache.Add(AutomationElement.BoundingRectangleProperty);
-
-                    try
+                    Uia.IUIAutomation automation = new Uia.CUIAutomation8();
+                    var root = automation.ElementFromHandle(bar);
+                    if (root is not null)
                     {
-                        AutomationElementCollection matches;
-                        using (cache.Activate())
-                            matches = root.FindAll(TreeScope.Descendants, cond);
+                        var conditions = candidates.Select(id => automation.CreatePropertyConditionEx(
+                            Uia.UIA_PropertyIds.UIA_AutomationIdPropertyId, "Appid: " + id,
+                            Uia.PropertyConditionFlags.PropertyConditionFlags_IgnoreCase)).ToArray();
+                        var condition = conditions.Length == 1
+                            ? conditions[0] : automation.CreateOrConditionFromArray(conditions);
+                        var cache = ButtonCache(automation, full: false, includeName: false);
+                        var matches = root.FindAllBuildCache(Uia.TreeScope.TreeScope_Descendants, condition, cache);
 
-                        foreach (AutomationElement button in matches)
+                        for (int i = 0; i < matches.Length; i++)
                         {
                             string id;
                             System.Windows.Rect box;
                             try
                             {
-                                id = button.Cached.AutomationId ?? string.Empty;
-                                box = button.Cached.BoundingRectangle;
+                                var button = matches.GetElement(i);
+                                id = button.CachedAutomationId ?? string.Empty;
+                                box = CachedBounds(button);
                             }
                             catch { continue; }
                             if (box.IsEmpty || box.Width <= 0 || box.Height <= 0) continue;
@@ -247,8 +232,8 @@ internal static class TaskbarButtons
                         }
                         if (found.Count > 0) return found;
                     }
-                    catch { /* fall back to full read below */ }
                 }
+                catch { /* fall back to full read below */ }
             }
         }
 
@@ -284,12 +269,46 @@ internal static class TaskbarButtons
     /// taskbar of Windows 10 is an older control, and a pinned icon there can also
     /// come through as a menu item or a split button, so those are taken too.
     /// </summary>
-    private static readonly Condition ButtonCondition = WindowsVersion.IsWindows11
-        ? new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button)
-        : new OrCondition(
-            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
-            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem),
-            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.SplitButton));
+    private static Uia.IUIAutomationCondition ButtonCondition(Uia.IUIAutomation automation)
+    {
+        var button = automation.CreatePropertyCondition(Uia.UIA_PropertyIds.UIA_ControlTypePropertyId,
+            Uia.UIA_ControlTypeIds.UIA_ButtonControlTypeId);
+        if (WindowsVersion.IsWindows11) return button;
+        var menu = automation.CreatePropertyCondition(Uia.UIA_PropertyIds.UIA_ControlTypePropertyId,
+            Uia.UIA_ControlTypeIds.UIA_MenuItemControlTypeId);
+        var split = automation.CreatePropertyCondition(Uia.UIA_PropertyIds.UIA_ControlTypePropertyId,
+            Uia.UIA_ControlTypeIds.UIA_SplitButtonControlTypeId);
+        return automation.CreateOrConditionFromArray([button, menu, split]);
+    }
+
+    private static Uia.IUIAutomationCacheRequest ButtonCache(
+        Uia.IUIAutomation automation, bool full, bool includeName = true)
+    {
+        var cache = automation.CreateCacheRequest();
+        cache.AutomationElementMode = full
+            ? Uia.AutomationElementMode.AutomationElementMode_Full
+            : Uia.AutomationElementMode.AutomationElementMode_None;
+        cache.AddProperty(Uia.UIA_PropertyIds.UIA_AutomationIdPropertyId);
+        cache.AddProperty(Uia.UIA_PropertyIds.UIA_BoundingRectanglePropertyId);
+        if (includeName) cache.AddProperty(Uia.UIA_PropertyIds.UIA_NamePropertyId);
+        return cache;
+    }
+
+    private static System.Windows.Rect CachedBounds(Uia.IUIAutomationElement element)
+    {
+        // The generic property is a UiaRect (four doubles); CachedBoundingRectangle
+        // returns integer RECTs and can round fractional coordinates on scaled displays.
+        return RectFromAutomation(element.GetCachedPropertyValue(
+            Uia.UIA_PropertyIds.UIA_BoundingRectanglePropertyId));
+    }
+
+    internal static System.Windows.Rect RectFromAutomation(object? value)
+    {
+        if (value is not double[] { Length: 4 } rect
+            || rect.Any(component => !double.IsFinite(component)) || rect[2] <= 0 || rect[3] <= 0)
+            return System.Windows.Rect.Empty;
+        return new System.Windows.Rect(rect[0], rect[1], rect[2], rect[3]);
+    }
 
     /// <summary>
     /// The group a taskbar button opens, or null if the button is not one of ours.

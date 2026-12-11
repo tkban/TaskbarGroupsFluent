@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
+    <PackageReference Include="Interop.UIAutomationClient" Version="10.19041.0" />
     <Compile Include="..\Shared\TaskbarButtons.cs" Link="Helpers\TaskbarButtons.cs" />
     <ProjectReference Include="..\TaskbarGroups.Core\TaskbarGroups.Core.csproj" />
     <ProjectReference Include="..\TaskbarGroups.Background\TaskbarGroups.Background.csproj">
@@ -16,8 +17,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWindowsForms>true</UseWindowsForms>
-    <!-- Not for any window of our own: this pulls in UIAutomationClient, which is
-         the only supported way to read the Windows 11 taskbar's XAML buttons. -->
+    <!-- The shared taskbar helper uses WPF's Rect for physical button bounds. -->
     <UseWPF>true</UseWPF>
     <ApplicationIcon>..\assets\Icon.ico</ApplicationIcon>
     <AssemblyTitle>Taskbar Groups Hover Watcher</AssemblyTitle>
