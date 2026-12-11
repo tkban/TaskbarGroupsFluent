@@ -4,6 +4,8 @@
 
 On one Windows 11 24H2 machine (build 26100.9445, x64, .NET Desktop Runtime 10.0.16), a .NET apphost querying descendants of the primary taskbar can exit with code 0 before the query returns. The same probe launched as `dotnet TaskbarUiaProbe.dll` returned normally. Both console and Windows GUI apphosts reproduced the exit. Renaming the apphost to `dotnet.exe` did not change the result. The original shared `TaskbarButtons.Read` reproduced it on both MTA and STA threads.
 
+The same managed-root exit and native-query success were also observed using the machine's installed .NET 10.0.15 Desktop Runtime.
+
 Code 0 alone does not distinguish normal completion from termination. The affected probes did not print their post-query marker or managed `ProcessExit` marker. A debugger observed process exit with code 0; breakpoints set on the target's `ntdll!RtlExitUserProcess` and `ntdll!NtTerminateProcess` were not observed to hit. This does not prove which component or process caused the termination, and cannot rule out other termination paths. The process had Trend Micro modules loaded, but no causal attribution has been established.
 
 ## Narrowing the query
@@ -40,6 +42,7 @@ The current experimental candidate uses the native UIA COM client for full reads
 
 - The actual shared methods returned the pinned group on the primary and secondary taskbars; on each, five comparisons with the original code running under `dotnet.exe` returned identical group rectangles.
 - An instrumented, isolated test build of the Background program completed prewarming on both taskbars, remained alive through three pipe-driven click/show/hide cycles, and completed a cache-miss group lookup. Its pipe and window names and the process-name filter used to close other flyouts were changed for the experiment so it did not reuse or terminate the installed flyout. Both framework-dependent and self-contained builds were exercised.
+- With the installed .NET 10.0.15 runtime, prewarming and group lookup completed, but an initial check at a fixed 400 ms did not observe the window on screen. A subsequent three-cycle run that polled for up to two seconds did observe it each time. This does not establish a display-latency bound.
 - An isolated watcher build, given a simulated cursor position, found the button and requested a warm show. This was not a physical hover test.
 - A separate interactive desktop test creates a temporary WPF window and checks full reads, point lookups, the group-filtered query and its fallback. It can be run with `dotnet test tests/TaskbarGroups.UIAutomation.Tests/TaskbarGroups.UIAutomation.Tests.csproj -c Release`.
 - The solution built, 114 existing core tests passed, and two new interactive desktop tests passed. The new tests also passed with `TBGF_AS_WINDOWS10=1` on Windows 11; this exercises a code path, not an actual Windows 10 taskbar. These tests do not cover the native termination, real physical input or the complete compatibility matrix.
