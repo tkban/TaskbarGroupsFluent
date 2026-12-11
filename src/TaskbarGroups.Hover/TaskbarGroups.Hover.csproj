@@ -16,8 +16,8 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWindowsForms>true</UseWindowsForms>
-    <!-- Not for any window of our own: this pulls in UIAutomationClient, which is
-         the only supported way to read the Windows 11 taskbar's XAML buttons. -->
+    <!-- The shared taskbar helper references WPF UI Automation types. The local
+         safety fallback does not invoke it from the hover watcher. -->
     <UseWPF>true</UseWPF>
     <ApplicationIcon>..\assets\Icon.ico</ApplicationIcon>
     <AssemblyTitle>Taskbar Groups Hover Watcher</AssemblyTitle>

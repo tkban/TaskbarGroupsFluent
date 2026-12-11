@@ -253,9 +253,8 @@ public partial class App : Application
         _ready = FlyoutChannel.CreateReady();
         Exit += (_, _) => { try { _ready?.Dispose(); } catch { } };
 
-        // Pre-warm UI Automation and button positions once idle so later clicks
-        // stay fast without paying cold UIA setup on the click path.
-        Dispatcher.BeginInvoke(TaskbarHelper.WarmButtonCacheAsync, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+        // Taskbar UI Automation enumeration has terminated the calling process on
+        // affected systems. Keep the warm flyout without the optional button cache.
     }
 
     private EventWaitHandle? _ready;

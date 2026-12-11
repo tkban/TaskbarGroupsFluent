@@ -36,18 +36,9 @@ public partial class PopupWindow : Window
         // panel over the pinned one instead (issue #36).
         if (fromTray) return;
 
-        // A warm click that stayed on a button read in the last two seconds opens
-        // immediately at the button's centre without waiting on UI Automation. Sliding away along the
-        // taskbar, leaving it, or opening via Win+number misses the cached button
-        // and runs a live lookup in parallel with panel layout; a cold start always
-        // runs the lookup because WPF startup easily hides its cost.
-        if (!coldStart && TaskbarHelper.TryCachedClickPosition(group, point, out var cached))
-        {
-            _clickPosition = cached;
-            return;
-        }
-
-        _buttonLookup = TaskbarHelper.FindClickPosition(group, point);
+        // Keep the captured click position as the safe fallback. UI Automation
+        // enumeration can terminate this process, including during a live lookup.
+        // Never let optional button positioning take down the flyout.
     }
     // The taskbar this panel opened from. Worked out once, on the way in: the cursor
     // has every right to be on another screen by the time the panel leaves.
