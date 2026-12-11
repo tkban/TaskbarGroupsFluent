@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
-using TaskbarGroups.Shell;
 using TaskbarGroups.Core;
 
 namespace TaskbarGroups.Hover;
@@ -15,11 +14,8 @@ namespace TaskbarGroups.Hover;
 /// only way to offer hover-to-open is to look for ourselves, which is why this
 /// process has to stay resident.
 ///
-/// The cost is kept where it belongs. Asking UI Automation for the taskbar's
-/// buttons takes tens of milliseconds, far too much to do on a loop, so it runs
-/// only while the cursor is actually inside the taskbar and at most every couple
-/// of seconds; the answer is cached. Every other tick is two P/Invoke calls, which
-/// is what lets this sit idle all day without being felt.
+/// Button identity is detected from the visible taskbar icons after the cursor
+/// rests. This avoids running taskbar UI Automation inside the watcher process.
 /// </summary>
 internal sealed class TaskbarWatcher : IDisposable
 {
@@ -30,13 +26,6 @@ internal sealed class TaskbarWatcher : IDisposable
     /// so this is set by how much delay it adds to noticing, not by its cost.
     /// </summary>
     private const int TickMs = 60;
-
-    /// <summary>
-    /// How long the cached button rectangles stay valid while the cursor is on the
-    /// taskbar. Icons shift as apps open and close, so the cache has to be short
-    /// lived, but it still spares us the lookup on all but one tick in twenty.
-    /// </summary>
-    private static readonly TimeSpan CacheLife = TimeSpan.FromSeconds(2);
 
     /// <summary>
     /// How long the pinned-shortcut lookup stays valid with the taskbar's shortcuts
@@ -56,9 +45,6 @@ internal sealed class TaskbarWatcher : IDisposable
     /// <summary>The settings file changed and was read again, with this program still wanted.</summary>
     public event Action? SettingsChanged;
 
-    private List<GroupButton> _buttons = new();
-    private DateTime _cachedAt = DateTime.MinValue;
-    private nint _cachedBar;
     private readonly PinnedGroupsCache _pinCache = new(PinCacheLife);
     private IReadOnlyList<PinnedGroup> _pins = Array.Empty<PinnedGroup>();
 
@@ -172,17 +158,8 @@ internal sealed class TaskbarWatcher : IDisposable
             nint near = TaskbarNear(cursor, bars);
             if (near != 0)
             {
-                // Heading for the taskbar. Two things are got out of the way now, so
-                // that neither is paid for once the cursor is resting on an icon and
-                // everything has to feel immediate: the button rectangles, which go
-                // stale while the cursor is away because icons shift as windows come
-                // and go, and the flyout itself, which takes the best part of a
-                // second to load from cold. Approaching and turning away costs one
-                // reading a second, and a loaded flyout that is let go shortly after.
-                // The same head start serves a click on a pinned group or on a group
-                // by the clock, so it is taken with hover-to-open off as well.
-                if (hover && DateTime.UtcNow - _cachedAt > ApproachRefresh)
-                    RefreshButtons(near);
+                // Start the warm flyout while approaching the taskbar. The same
+                // head start also serves a click when hover-to-open is disabled.
                 _warm.KeepReady(keep);
             }
             else if (!keep)
@@ -220,21 +197,11 @@ internal sealed class TaskbarWatcher : IDisposable
         }
         else
         {
-            // Only the taskbar under the cursor is read. Windows leaves a
-            // Shell_SecondaryTrayWnd behind for monitors that are no longer attached,
-            // still flagged visible and parked off-screen, and reading those would
-            // triple the cost to learn nothing.
-            if (bar != _cachedBar || DateTime.UtcNow - _cachedAt > CacheLife) RefreshButtons(bar);
-
-            foreach (var b in _buttons)
-            {
-                if (b.Rect.Contains(cursor)) { hit = b; break; }
-            }
-
-            // The older taskbar's list of apps, as Windows 10 has it and as
-            // StartAllBack brings back, may not say which button is which: then the
-            // icon on screen does.
-            if (hit is null && under == TaskListClass) hit = MatchByIcon(cursor, bar, barRect);
+            // UI Automation enumeration can terminate the watcher on affected
+            // systems. Use the existing screen-icon matcher instead, even for
+            // the standard Windows taskbar. A miss safely leaves the group closed.
+            how = "icon-fallback";
+            hit = MatchByIcon(cursor, bar, barRect);
         }
 
         _trace.Note("cursor", $"{how} under={(under.Length == 0 ? "?" : under)} group={hit?.Group ?? "-"}");
@@ -450,9 +417,6 @@ internal sealed class TaskbarWatcher : IDisposable
     /// </summary>
     private const int ApproachMargin = 140;
 
-    /// <summary>How often an approach may trigger a reading.</summary>
-    private static readonly TimeSpan ApproachRefresh = TimeSpan.FromMilliseconds(900);
-
     /// <summary>The taskbar the cursor is just outside of, or zero if it is near none.</summary>
     private static nint TaskbarNear(POINT cursor, List<nint> bars)
     {
@@ -481,18 +445,6 @@ internal sealed class TaskbarWatcher : IDisposable
             if (Native.IsWindowVisible(secondary)) list.Add(secondary);
         }
         return list;
-    }
-
-    private void RefreshButtons(nint bar)
-    {
-        _cachedAt = DateTime.UtcNow;
-        _cachedBar = bar;
-        RefreshPins();
-        _buttons = TaskbarButtons.Read(bar, _pins, message => _trace.Note("buttons", message)).Select(button => new GroupButton(button.Group, new RECT
-        {
-            Left = (int)Math.Round(button.Bounds.Left), Top = (int)Math.Round(button.Bounds.Top),
-            Right = (int)Math.Round(button.Bounds.Right), Bottom = (int)Math.Round(button.Bounds.Bottom)
-        })).ToList();
     }
 
     /// <summary>
